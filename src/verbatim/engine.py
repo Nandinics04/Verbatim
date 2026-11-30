@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from typing import Any
 
@@ -15,6 +16,10 @@ from verbatim.models import Chunk
 from verbatim.search import BM25Index
 
 load_dotenv()
+
+
+def _env_flag(name: str) -> bool:
+    return str(os.environ.get(name, "")).lower() in {"1", "true", "yes"}
 
 
 def _configure_langsmith() -> dict[str, Any]:
@@ -44,35 +49,48 @@ class SearchEngine:
         self.hybrid_available = False
         self._load_error: str | None = None
         self._graph = None
-        self._try_load_models()
+        self._hybrid_loading = False
+        self._index_lock = threading.Lock()
+        # BM25 first so /api/health binds before MiniLM/reranker download.
         self._rebuild(self.all_chunks)
+        self._start_hybrid_load()
 
-    def _try_load_models(self) -> None:
+    def _start_hybrid_load(self) -> None:
         # Set VERBATIM_SKIP_HYBRID=1 on small hosts to stay BM25-only and save RAM.
-        if str(os.environ.get("VERBATIM_SKIP_HYBRID", "")).lower() in {
-            "1",
-            "true",
-            "yes",
-        }:
-            self.embedder = None
-            self.reranker = None
-            self.hybrid_available = False
+        if _env_flag("VERBATIM_SKIP_HYBRID"):
             self._load_error = "hybrid skipped (VERBATIM_SKIP_HYBRID)"
             return
+        self._hybrid_loading = True
+        thread = threading.Thread(
+            target=self._load_hybrid_worker,
+            name="verbatim-hybrid-load",
+            daemon=True,
+        )
+        thread.start()
+
+    def _load_hybrid_worker(self) -> None:
         try:
             from langchain_huggingface import HuggingFaceEmbeddings
             from sentence_transformers import CrossEncoder
 
-            self.embedder = HuggingFaceEmbeddings(
+            embedder = HuggingFaceEmbeddings(
                 model_name="sentence-transformers/all-MiniLM-L6-v2",
             )
-            self.reranker = CrossEncoder("BAAI/bge-reranker-base")
-            self.hybrid_available = True
+            reranker = CrossEncoder("BAAI/bge-reranker-base")
+            with self._index_lock:
+                self.embedder = embedder
+                self.reranker = reranker
+                self.hybrid_available = True
+                self._load_error = None
+                self._rebuild(self.all_chunks)
         except Exception as exc:  # noqa: BLE001
-            self.embedder = None
-            self.reranker = None
-            self.hybrid_available = False
-            self._load_error = str(exc)
+            with self._index_lock:
+                self.embedder = None
+                self.reranker = None
+                self.hybrid_available = False
+                self._load_error = str(exc)
+        finally:
+            self._hybrid_loading = False
 
     def _rebuild(self, chunks: list[Chunk]) -> None:
         self.chunks = chunks
@@ -102,6 +120,7 @@ class SearchEngine:
         blocked = torch_blocked()
         return {
             "mode": "hybrid" if self.hybrid_available else "bm25",
+            "hybrid_loading": self._hybrid_loading,
             "langsmith": self.langsmith,
             "llm": "online" if llm_configured() else "offline",
             "chunk_count": len(self.all_chunks),
@@ -130,17 +149,19 @@ class SearchEngine:
 
     def add_chunks(self, chunks: list[Chunk], meta: dict, replace_doc_id: str | None = None) -> None:
         doc_id = replace_doc_id or meta["id"]
-        self._drop_doc_ids({doc_id})
-        self.all_chunks.extend(chunks)
-        self._upsert_catalog(meta)
-        self._rebuild(self.all_chunks)
+        with self._index_lock:
+            self._drop_doc_ids({doc_id})
+            self.all_chunks.extend(chunks)
+            self._upsert_catalog(meta)
+            self._rebuild(self.all_chunks)
 
     def add_corpus(self, chunks: list[Chunk], catalog: list[dict]) -> None:
-        self._drop_doc_ids({meta["id"] for meta in catalog})
-        self.all_chunks.extend(chunks)
-        for meta in catalog:
-            self._upsert_catalog(meta)
-        self._rebuild(self.all_chunks)
+        with self._index_lock:
+            self._drop_doc_ids({meta["id"] for meta in catalog})
+            self.all_chunks.extend(chunks)
+            for meta in catalog:
+                self._upsert_catalog(meta)
+            self._rebuild(self.all_chunks)
 
     def add_pdf(self, chunks: list[Chunk], meta: dict, pages: list[str]) -> None:
         self.pdf_pages[meta["id"]] = pages
@@ -180,10 +201,12 @@ class SearchEngine:
         enabled_doc_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         enabled = set(enabled_doc_ids) if enabled_doc_ids is not None else None
-        active = filter_chunks(self.all_chunks, enabled)
-        self._rebuild(active)
+        with self._index_lock:
+            active = filter_chunks(self.all_chunks, enabled)
+            self._rebuild(active)
+            graph = self._ask_graph()
 
-        final = self._ask_graph().invoke(
+        final = graph.invoke(
             {
                 "question": question,
                 "trace": [],

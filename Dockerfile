@@ -52,4 +52,6 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
   CMD curl -fsS "http://127.0.0.1:${PORT}/api/health" || exit 1
 
-CMD ["sh", "-c", "uv run uvicorn verbatim.api:app --host 0.0.0.0 --port ${PORT}"]
+# Render injects PORT; bind 0.0.0.0 so the platform port scan succeeds.
+# Hybrid models load in a background thread after startup (see SearchEngine).
+CMD ["sh", "-c", "exec uv run uvicorn verbatim.api:app --host 0.0.0.0 --port ${PORT:-8000}"]

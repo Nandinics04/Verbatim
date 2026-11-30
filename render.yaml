@@ -40,8 +40,8 @@ services:
         sync: false
       - key: HF_TOKEN
         sync: false
-      # Optional: true on free/starter if the service OOMs during model load
+      # true = BM25 only (fastest cold start). false = hybrid loads after port opens.
       - key: VERBATIM_SKIP_HYBRID
-        value: "false"
+        value: "true"
       - key: VERBATIM_CORS_ORIGINS
         sync: false
