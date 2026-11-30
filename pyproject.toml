@@ -11,21 +11,25 @@ dependencies = [
     "av==18.1.0",
     "datasets>=5.1.0",
     "dotenv>=0.9.9",
+    "fastapi>=0.165.0",
     "faster-whisper>=1.2.1",
     "ipykernel>=7.4.0",
+    "itsdangerous>=2.2.0",
     "langchain-huggingface>=1.2.3",
     "langchain-openai>=1.7.2",
     "langgraph>=1.2.15",
     "numpy>=2.5.4",
     "pyannote-audio>=4.0.7",
     "pydantic>=2.14.1",
+    "pypdf>=7.2.0",
+    "python-multipart>=0.0.34",
     "pyttsx3>=2.99",
     "rank-bm25>=0.2.2",
+    "scipy>=1.18.1",
     "sentence-transformers>=6.1.0",
+    "uvicorn[standard]>=0.55.0",
 ]
 
-[project.scripts]
-verbatim = "verbatim:main"
 
 [build-system]
 requires = ["uv_build>=0.12.23,<0.13.0"]

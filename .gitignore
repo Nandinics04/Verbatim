@@ -12,3 +12,5 @@ wheels/
 
 # Downloaded corpora. The Northwind scenario files stay tracked.
 data/ami/
+data/uploads/
+data/auth/

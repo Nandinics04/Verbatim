@@ -37,15 +37,51 @@ On the ten Northwind questions, BM25 and fusion both reach recall@5 of 0.67 on t
 
 ## Run
 
-Requires [uv](https://docs.astral.sh/uv/) and Python 3.13.
+Requires [uv](https://docs.astral.sh/uv/), Python 3.13, and Node.js for the UI.
 
 ```powershell
 uv sync
 ```
 
+### Notebook
+
 Open `notebook/01_scenario.ipynb` and choose the project kernel `.venv`. Run the cells from the top.
 
-Speech cells need extra setup. `HF_TOKEN` goes in `.env`, which is gitignored. Accept the pyannote model pages for `speaker-diarization-3.1`, `segmentation-3.0`, and `speaker-diarization-community-1` on the same Hugging Face account. PyAV is pinned to 18.1.0 so faster-whisper can open the wav. Diarization is given the waveform in memory, because torchcodec needs FFmpeg's shared DLLs on Windows.
+### Web UI (real Northwind search)
+
+Terminal 1 — API (first start loads MiniLM and the reranker):
+
+```powershell
+uv run uvicorn verbatim.api:app --reload --port 8000
+```
+
+Terminal 2 — UI:
+
+```powershell
+cd web
+npm install
+npm run dev
+```
+
+Open http://localhost:5173 and sign in. Default accounts (created under `data/auth/`, gitignored):
+
+| User | Password | Role | Access |
+| --- | --- | --- | --- |
+| `admin` | `admin123` | admin | ask, upload, speech, corpora |
+| `verbatim` | `verbatim` | user | ask, upload, speech |
+| `viewer` | `viewer123` | viewer | ask / browse only |
+
+Override admin with `VERBATIM_USERNAME` / `VERBATIM_PASSWORD`, or set `VERBATIM_SECRET` for signing keys. Tokens expire in 12 hours and logout revokes them. The Ask box is prefilled with the Northwind refund question. The left pane toggles sources; upload and corpora actions follow your role. The center pane shows Fuse → Rerank → Answer → Citation Check. Click a citation marker to open the source on the right; PDF hits show page text with page navigation.
+
+If Windows Application Control blocks `torch` DLLs, the API still serves answers with BM25 only. Hybrid retrieval and cross-encoder rerank turn on automatically when sentence-transformers can load.
+
+Optional LangSmith: set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` (or the `LANGCHAIN_*` equivalents). The UI footer shows whether tracing is on.
+
+Speech needs extra setup. `HF_TOKEN` goes in `.env`, which is gitignored. Accept the pyannote model pages for `speaker-diarization-3.1`, `segmentation-3.0`, and `speaker-diarization-community-1` on the same Hugging Face account. PyAV is pinned to 18.1.0 so faster-whisper can open the wav. Diarization is given the waveform in memory, because torchcodec needs FFmpeg's shared DLLs on Windows.
+
+Transcription uses local **faster-whisper** (`tiny.en` by default via CTranslate2) and does **not** need torch, so it still works when Windows Application Control blocks `torch` DLLs. Override with `VERBATIM_WHISPER_MODEL=base` for higher quality. Hugging Face cloud ASR is only a fallback and often returns 402/no-provider on the free tier; optional `OPENAI_API_KEY` enables OpenAI Whisper as another fallback. Results are cached briefly so diarize can reuse a fresh transcript.
+
+If Windows Application Control blocks `torch` (WinError 4551), search stays on BM25 and local **pyannote** cannot load. **Diarize audio** still runs: it falls back to energy-based speech activity (or Whisper timestamps when available) and labels segments as `SPEAKER_00`, with a warning in the UI. Full multi-speaker pyannote needs a machine without that policy.
 
 ### AMI meeting annotations
 
@@ -66,12 +102,15 @@ Questions and documents come from Hugging Face dataset `onyx-dot-app/EnterpriseR
 ```text
 data/scenario/     wiki, hand-written meeting, and Recording.wav
 data/ami/          AMI annotations, gitignored
+data/uploads/      PDF uploads and EnterpriseRAG cache, gitignored
 notebook/          step-by-step walkthrough
 notes/eval.md      recall, abstention, AMI, and the Redwood slice
+src/verbatim/      reusable search package and FastAPI app
+web/               React UI (Vite)
 pyproject.toml     dependencies managed by uv
-.env               Hugging Face token, not committed
+.env               secrets, not committed
 ```
 
 ## Limits
 
-The citation check can still see every chunk in the index, not only the reranked set. Abstention fails when an unanswerable question shares words such as `refund` or `the` with the sources. A long transcript can fill the top 5 with its own sections. LangSmith tracing stays optional, through environment variables.
+The API citation check allows only reranked chunk ids. Abstention still fails when an unanswerable question shares words such as `refund` or `the` with the sources. A long transcript can fill the top 5 with its own sections. PDF page rendering is extractive text in the source viewer, not a full PDF canvas. LangSmith tracing is optional and only runs when the env vars are set.
