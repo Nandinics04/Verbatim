@@ -130,9 +130,9 @@ Do not download the AMI headset recordings. The words and the abstractive summar
 
 Questions and documents come from Hugging Face dataset `onyx-dot-app/EnterpriseRAG-Bench` (MIT). The notebook loads the `questions` split, then streams the `documents` split and keeps the gold Fireflies document for `qst_0004` plus 200 other documents. The document file is about 1.3 GB and is cached by Hugging Face on first run. It does not load all 511,962 documents.
 
-## Deploy (Render + Docker)
+## Deploy (Docker)
 
-One container serves the API and the built Vite UI from the same origin (`/api/*` + SPA). Files: `Dockerfile`, `.dockerignore`, `render.yaml`.
+One container serves the API and the built Vite UI from the same origin (`/api/*` + SPA). Files: `Dockerfile`, `.dockerignore`, `render.yaml` (Render), `railway.toml` (Railway).
 
 ### What to set in the host dashboard
 
@@ -140,22 +140,57 @@ One container serves the API and the built Vite UI from the same origin (`/api/*
 | --- | --- | --- |
 | `OPENROUTER_API_KEY` | for `llm: online` | Or `OPENAI_API_KEY` |
 | `VERBATIM_LLM_MODEL` | recommended | e.g. `openai/gpt-4o-mini` |
-| `VERBATIM_SECRET` | recommended | Signs auth tokens (`generateValue` in Blueprint) |
+| `VERBATIM_SECRET` | recommended | Signs auth tokens |
 | `VERBATIM_PASSWORD` | optional | Overrides default `admin123` |
 | `HF_TOKEN` | for pyannote speech | Not needed for Ask-only |
-| `VERBATIM_SKIP_HYBRID` | optional | `true` = BM25 only (saves RAM on small plans) |
+| `VERBATIM_SKIP_HYBRID` | plan-dependent | `true` on small Render; **`false` on Railway 4 GB** for hybrid |
 | `VERBATIM_CORS_ORIGINS` | optional | Comma-separated extras if the UI is on another origin |
 
-Persistent disk on `/app/.cache` (see `render.yaml`) keeps Hugging Face model downloads across restarts. Hybrid MiniLM + reranker needs roughly **2GB+ RAM** — use Render **Standard** (or set `VERBATIM_SKIP_HYBRID=true` on smaller plans).
+Hybrid MiniLM + reranker needs roughly **2–4 GB RAM** plus a volume on `/app/.cache` so models survive restarts.
 
-### Render Blueprint
+### Railway (recommended for hybrid)
 
-1. Push `Dockerfile`, `.dockerignore`, and `render.yaml` to GitHub (you own the commit).
-2. [Render](https://dashboard.render.com) → **New** → **Blueprint** → select `Nandinics04/Verbatim`.
-3. Fill secret env vars when prompted; deploy.
-4. Open `https://<service>.onrender.com`, sign in, confirm `/api/health` shows `llm: online` when the key is set.
+Keep Render as the BM25 demo if you like; deploy a **second** service here for hybrid.
 
-Or: **New → Web Service → Docker**, root directory `.`, health check `/api/health`.
+1. Push latest code (including `railway.toml` + Dockerfile) to GitHub.
+2. [Railway](https://railway.com) → **New Project** → **Deploy from GitHub** → `Nandinics04/Verbatim`.
+3. Service settings:
+   - Builder uses root `Dockerfile` (see `railway.toml`)
+   - Memory / plan: aim for **~4 GB**
+   - Health check: `/api/health` (timeout ≥ 300s — first hybrid boot downloads models)
+4. **Variables:**
+
+```text
+OPENROUTER_API_KEY=<your-key>
+VERBATIM_LLM_MODEL=openai/gpt-4o-mini
+VERBATIM_SECRET=<long-random-string>
+VERBATIM_PASSWORD=<your-admin-password>
+VERBATIM_SKIP_HYBRID=false
+VERBATIM_WEB_DIST=/app/web/dist
+HF_HOME=/app/.cache/huggingface
+TRANSFORMERS_CACHE=/app/.cache/huggingface
+SENTENCE_TRANSFORMERS_HOME=/app/.cache/sentence-transformers
+```
+
+5. **Volume** → mount path `/app/.cache` (Hobby default 5 GB is enough).
+6. **Generate domain** → open the URL → wait until `/api/health` shows `"mode":"hybrid"` (may stay `"hybrid_loading":true` for a few minutes).
+
+CLI alternative (after `npx @railway/cli login`):
+
+```powershell
+npx @railway/cli init
+npx @railway/cli up
+npx @railway/cli variable set VERBATIM_SKIP_HYBRID=false
+npx @railway/cli variable set OPENROUTER_API_KEY=...
+npx @railway/cli domain
+```
+
+### Render (BM25-friendly demo)
+
+1. Push `Dockerfile`, `.dockerignore`, and `render.yaml` to GitHub.
+2. [Render](https://dashboard.render.com) → **New** → **Blueprint** or Docker Web Service → `Nandinics04/Verbatim`.
+3. Set `VERBATIM_SKIP_HYBRID=true` on small plans so the service does not OOM.
+4. Open `https://<service>.onrender.com`, confirm `/api/health` shows `llm: online`.
 
 ### Local production smoke test (no Docker)
 
@@ -186,7 +221,8 @@ First hybrid boot (without skip) downloads MiniLM/reranker into the cache volume
 ```text
 DESIGN.md          five-stage ask path, diagrams, worked example
 Dockerfile         multi-stage: Vite build + uv Python runtime
-render.yaml        Render Blueprint (Docker web service)
+railway.toml       Railway Docker + healthcheck (hybrid host)
+render.yaml        Render Blueprint (BM25-friendly demo)
 data/scenario/     wiki, hand-written meeting, and Recording.wav
 data/ami/          AMI annotations, gitignored
 data/uploads/      PDF uploads and EnterpriseRAG cache, gitignored

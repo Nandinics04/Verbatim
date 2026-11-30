@@ -19,7 +19,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TRANSFORMERS_CACHE=/app/.cache/huggingface \
     SENTENCE_TRANSFORMERS_HOME=/app/.cache/sentence-transformers \
     PORT=8000 \
-    VERBATIM_WEB_DIST=/app/web/dist
+    VERBATIM_WEB_DIST=/app/web/dist \
+    OMP_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1 \
+    TOKENIZERS_PARALLELISM=false
 
 # ffmpeg/libsndfile: faster-whisper + av; libgomp: torch CPU
 RUN apt-get update \
@@ -40,7 +43,12 @@ COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
 COPY data/scenario ./data/scenario
 
+# Lockfile may resolve CUDA torch; reinstall CPU wheels for smaller RAM footprint.
 RUN uv sync --frozen --no-dev \
+    && uv pip install --python .venv/bin/python \
+        --index-url https://download.pytorch.org/whl/cpu \
+        --reinstall \
+        torch \
     && mkdir -p /app/data/auth /app/data/uploads /app/.cache
 
 COPY --from=web /web/dist /app/web/dist
