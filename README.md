@@ -1,10 +1,22 @@
 # Verbatim
 
-Search over a written policy and a meeting, with a citation for every claim.
+Cited RAG over a written policy and meetings. Every claim keeps a citation; missing evidence abstains.
 
-A teammate asks: "Can we refund $400 on an enterprise R-14 ticket, and who owns the follow-up?" The wiki only says a refund over $200 needs a manager. The exception was spoken in a meeting. Verbatim has to return both, name who owns the follow-up, and refuse a code that never appears.
+A teammate asks: "Can we refund $400 on an enterprise R-14 ticket, and who owns the follow-up?" The wiki only says a refund over $200 needs a manager. The exception was spoken in a meeting. Verbatim returns both, names who owns the follow-up, and refuses a code that never appears.
 
 Audio, a human transcript, and a downloaded meeting transcript all become the same chunks. Search does not see the microphone.
+
+**Architecture (diagrams + worked example):** [DESIGN.md](DESIGN.md)
+
+```mermaid
+flowchart LR
+  Q[Question] --> RW[Rewrite]
+  RW --> F[Fuse]
+  F --> RR[Rerank]
+  RR --> GA[Ground]
+  GA --> CK[Citation check]
+  CK --> UI[Markdown + n pills]
+```
 
 ## Scenario
 
@@ -21,19 +33,18 @@ The wiki is `data/scenario/refund-policy.md`. The meeting is `data/scenario/meet
 
 ## What works now
 
-The walkthrough is `notebook/01_scenario.ipynb`. Numbers are in `notes/eval.md`.
+The walkthrough is `notebook/01_scenario.ipynb`. Numbers are in `notes/eval.md`. Design detail is in [DESIGN.md](DESIGN.md).
 
-- Meeting turns, decisions, actions, and wiki sections become chunks. A turn chunk keeps the speaker and timestamp on the sentence. Topic windows are context, not the unit that gets searched.
-- BM25 ranks turn, record, and section chunks. The query `enterprise R-14 refund owner` returns the wiki section, the decision on `t1`, Nandini's turn, the action record, and turn `t4`. The query `Z-99` returns no hits. `refund` and `refunded` are different tokens, so the wiki outranks the spoken exception on the word "refund". The meeting still matches through `enterprise` and `R-14`.
-- An answer is stitched only from retrieved chunks. Each sentence keeps a citation: who spoke, when, or which wiki section. If the evidence is missing, the answer abstains. A decision or action is kept only when its numbers and long words appear in the turns it cites.
-- The same chunks are embedded with `sentence-transformers/all-MiniLM-L6-v2`. Keyword rank and vector rank are merged with reciprocal rank fusion, then reranked with `BAAI/bge-reranker-base`.
-- LangGraph runs that path as fuse, rerank, answer, then a citation check. The checker rejects an invented chunk id and a number or long token that is not in the cited text. The answer stays extractive unless `OPENAI_API_KEY` is set. The cited refund answer can be read aloud with `pyttsx3`.
-- faster-whisper (`base`, CPU, int8) turns `Recording.wav` into the same meeting shape. Word error rate against the hand-written transcript is 20% on this clip. Pauses longer than 700 ms start a new turn. The file is 48 kHz. In 5-second pieces, resampled to 16 kHz, the first text returns in 1.39 seconds. A fixed window splits the R-14 sentence; the pause rule is what keeps the turns apart.
-- pyannote `speaker-diarization-3.1` returns speaker segments. A turn takes the segment it overlaps most. The recording is one voice, so every turn is `SPEAKER_00`.
-- AMI meeting `ES2004a` is loaded from the manual word files, not from audio. The human action uses `prepare` and `components`, which are not in the transcript, so that sentence is not stored as a record.
-- One EnterpriseRAG-Bench question, `qst_0004`, is searched over its gold Fireflies transcript plus 200 other Redwood Inference documents. Document recall@5 is 1.0, and all five hits are sections of that same transcript. The summary states the recommendation. The GCP speaker's own recommendation is not in the top 5.
+- Meeting turns, decisions, actions, and wiki sections become chunks. A turn chunk keeps the speaker and timestamp. Topic windows are context, not the primary search unit.
+- LangGraph ask path: **Query Rewrite → Hybrid Fuse (BM25 + MiniLM + RRF) → Rerank (top 10, score-ordered) → Grounded Answer → Citation Check**. Trace pills in the UI match those five stages.
+- With `OPENROUTER_API_KEY` (or `OPENAI_API_KEY`), rewrite and ground use structured LLM I/O: synthesized Markdown with `[n]` markers and verbatim supporting quotes. Without a key, the same graph falls back to extractive grounding (`llm: offline` on `/api/health`).
+- After grounding, `_sanitize_draft` drops quotes that are not in the cited chunk and **remaps** `[n]` markers so UI pills stay aligned with surviving sources.
+- Citation check is deterministic: rejects invented chunk ids and numbers / long tokens that are not in the cited text.
+- BM25 ranks turn, record, and section chunks. Embeddings use `sentence-transformers/all-MiniLM-L6-v2`; rerank uses `BAAI/bge-reranker-base`.
+- faster-whisper turns `Recording.wav` into the same meeting shape. pyannote (or energy fallback) attaches speaker labels.
+- AMI meeting annotations and one EnterpriseRAG-Bench Fireflies slice load as the same chunk type — rewrite/ground stay corpus-agnostic (no hard-coded roles or ticket codes).
 
-On the ten Northwind questions, BM25 and fusion both reach recall@5 of 0.67 on the refund question. Fusion moves the first gold chunk from rank 3 to rank 2. Neither list is empty for an unanswerable question that shares ordinary words with the corpus. The bare query `Z-99` still returns nothing.
+On the ten Northwind questions, BM25 and fusion both reach recall@5 of 0.67 on the refund question. Fusion moves the first gold chunk from rank 3 to rank 2. The bare query `Z-99` still returns nothing.
 
 ## Run
 
@@ -43,11 +54,33 @@ Requires [uv](https://docs.astral.sh/uv/), Python 3.13, and Node.js for the UI.
 uv sync
 ```
 
+### Environment
+
+Create a gitignored `.env` at the repo root:
+
+```env
+OPENROUTER_API_KEY=sk-or-v1-...
+VERBATIM_LLM_MODEL=openai/gpt-4o-mini
+HF_TOKEN=hf_...
+```
+
+- Prefer a model that supports structured / JSON-schema output on OpenRouter. If a free vision model fails tool-calling, switch to `openai/gpt-4o-mini` or `google/gemini-2.0-flash-001`.
+- Legacy alias `PRACTICE_ROOM_LLM_KEY` is still accepted as the OpenRouter key.
+- Optional: `OPENAI_API_KEY` (native OpenAI), `LANGSMITH_TRACING=true` + `LANGSMITH_API_KEY`.
+
+Confirm the backend before UI testing:
+
+```powershell
+# after API is up
+Invoke-RestMethod http://127.0.0.1:8000/api/health
+# expect: llm "online", mode "hybrid" when torch loads
+```
+
 ### Notebook
 
 Open `notebook/01_scenario.ipynb` and choose the project kernel `.venv`. Run the cells from the top.
 
-### Web UI (real Northwind search)
+### Web UI
 
 Terminal 1 — API (first start loads MiniLM and the reranker):
 
@@ -71,17 +104,17 @@ Open http://localhost:5173 and sign in. Default accounts (created under `data/au
 | `verbatim` | `verbatim` | user | ask, upload, speech |
 | `viewer` | `viewer123` | viewer | ask / browse only |
 
-Override admin with `VERBATIM_USERNAME` / `VERBATIM_PASSWORD`, or set `VERBATIM_SECRET` for signing keys. Tokens expire in 12 hours and logout revokes them. The Ask box is prefilled with the Northwind refund question. The left pane toggles sources; upload and corpora actions follow your role. The center pane shows Fuse → Rerank → Answer → Citation Check. Click a citation marker to open the source on the right; PDF hits show page text with page navigation.
+Override admin with `VERBATIM_USERNAME` / `VERBATIM_PASSWORD`, or set `VERBATIM_SECRET` for signing keys. Tokens expire in 12 hours and logout revokes them.
 
-If Windows Application Control blocks `torch` DLLs, the API still serves answers with BM25 only. Hybrid retrieval and cross-encoder rerank turn on automatically when sentence-transformers can load.
+The Ask box is prefilled with the Northwind refund question. Left pane toggles sources; center pane shows **Rewrite → Fuse → Rerank → Answer → Citation Check**. Click a `[n]` pill to open the source on the right; PDF hits show page text with page navigation. Verbatim quotes sit in the collapsible drawer under the answer.
 
-Optional LangSmith: set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` (or the `LANGCHAIN_*` equivalents). The UI footer shows whether tracing is on.
+If Windows Application Control blocks `torch` DLLs, the API still serves answers with BM25 only. Hybrid retrieval and cross-encoder rerank turn on when sentence-transformers can load.
 
-Speech needs extra setup. `HF_TOKEN` goes in `.env`, which is gitignored. Accept the pyannote model pages for `speaker-diarization-3.1`, `segmentation-3.0`, and `speaker-diarization-community-1` on the same Hugging Face account. PyAV is pinned to 18.1.0 so faster-whisper can open the wav. Diarization is given the waveform in memory, because torchcodec needs FFmpeg's shared DLLs on Windows.
+Speech needs extra setup. `HF_TOKEN` goes in `.env`. Accept the pyannote model pages for `speaker-diarization-3.1`, `segmentation-3.0`, and `speaker-diarization-community-1` on the same Hugging Face account. PyAV is pinned to 18.1.0 so faster-whisper can open the wav. Diarization is given the waveform in memory, because torchcodec needs FFmpeg's shared DLLs on Windows.
 
-Transcription uses local **faster-whisper** (`tiny.en` by default via CTranslate2) and does **not** need torch, so it still works when Windows Application Control blocks `torch` DLLs. Override with `VERBATIM_WHISPER_MODEL=base` for higher quality. Hugging Face cloud ASR is only a fallback and often returns 402/no-provider on the free tier; optional `OPENAI_API_KEY` enables OpenAI Whisper as another fallback. Results are cached briefly so diarize can reuse a fresh transcript.
+Transcription uses local **faster-whisper** (`tiny.en` by default via CTranslate2) and does **not** need torch. Override with `VERBATIM_WHISPER_MODEL=base` for higher quality. Hugging Face cloud ASR is only a fallback; optional `OPENAI_API_KEY` enables OpenAI Whisper as another fallback.
 
-If Windows Application Control blocks `torch` (WinError 4551), search stays on BM25 and local **pyannote** cannot load. **Diarize audio** still runs: it falls back to energy-based speech activity (or Whisper timestamps when available) and labels segments as `SPEAKER_00`, with a warning in the UI. Full multi-speaker pyannote needs a machine without that policy.
+If Windows Application Control blocks `torch` (WinError 4551), search stays on BM25 and local **pyannote** cannot load. **Diarize audio** still runs via energy-based speech activity (or Whisper timestamps) and labels segments as `SPEAKER_00`, with a warning in the UI.
 
 ### AMI meeting annotations
 
@@ -100,12 +133,13 @@ Questions and documents come from Hugging Face dataset `onyx-dot-app/EnterpriseR
 ## Layout
 
 ```text
+DESIGN.md          five-stage ask path, diagrams, worked example
 data/scenario/     wiki, hand-written meeting, and Recording.wav
 data/ami/          AMI annotations, gitignored
 data/uploads/      PDF uploads and EnterpriseRAG cache, gitignored
 notebook/          step-by-step walkthrough
 notes/eval.md      recall, abstention, AMI, and the Redwood slice
-src/verbatim/      reusable search package and FastAPI app
+src/verbatim/      search package + FastAPI (graph, llm, citations, search)
 web/               React UI (Vite)
 pyproject.toml     dependencies managed by uv
 .env               secrets, not committed
@@ -113,4 +147,4 @@ pyproject.toml     dependencies managed by uv
 
 ## Limits
 
-The API citation check allows only reranked chunk ids. Abstention still fails when an unanswerable question shares words such as `refund` or `the` with the sources. A long transcript can fill the top 5 with its own sections. PDF page rendering is extractive text in the source viewer, not a full PDF canvas. LangSmith tracing is optional and only runs when the env vars are set.
+The API citation check allows only reranked (or post-answer ordered) chunk ids. Abstention still fails when an unanswerable question shares ordinary words with the sources and the offline extractive path stitches a weak hit. A long transcript can fill the top ranks with its own sections. PDF page rendering is extractive text in the source viewer, not a full PDF canvas. Structured-output quality depends on the OpenRouter model; fall back to a JSON-schema-capable chat model if grounding fails open.
