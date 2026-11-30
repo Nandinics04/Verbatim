@@ -293,3 +293,16 @@ Pill `[n]` indexes the **post-sanitize** source list (same order as surviving su
 2. **Score-ordered catalog** — the LLM always sees `[1]` as the strongest cross-encoder hit among the top 10.
 3. **Deterministic verify** — citation check never calls the LLM; it only validates ids and grounded tokens.
 4. **Offline path** — without an API key the same graph runs with extractive grounding so demos still work (`llm: offline`).
+
+## Deploy shape
+
+```mermaid
+flowchart LR
+  GH[GitHub repo] --> R[Render Docker build]
+  R --> C[Single web service]
+  C --> API["/api/* FastAPI"]
+  C --> SPA["/* Vite dist"]
+  C --> CACHE[("/app/.cache HF models")]
+```
+
+One container, one origin. Blueprint: `render.yaml`. Env and RAM notes: [README.md](README.md#deploy-render--docker).

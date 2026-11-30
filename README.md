@@ -130,17 +130,70 @@ Do not download the AMI headset recordings. The words and the abstractive summar
 
 Questions and documents come from Hugging Face dataset `onyx-dot-app/EnterpriseRAG-Bench` (MIT). The notebook loads the `questions` split, then streams the `documents` split and keeps the gold Fireflies document for `qst_0004` plus 200 other documents. The document file is about 1.3 GB and is cached by Hugging Face on first run. It does not load all 511,962 documents.
 
+## Deploy (Render + Docker)
+
+One container serves the API and the built Vite UI from the same origin (`/api/*` + SPA). Files: `Dockerfile`, `.dockerignore`, `render.yaml`.
+
+### What to set in the host dashboard
+
+| Variable | Required | Notes |
+| --- | --- | --- |
+| `OPENROUTER_API_KEY` | for `llm: online` | Or `OPENAI_API_KEY` |
+| `VERBATIM_LLM_MODEL` | recommended | e.g. `openai/gpt-4o-mini` |
+| `VERBATIM_SECRET` | recommended | Signs auth tokens (`generateValue` in Blueprint) |
+| `VERBATIM_PASSWORD` | optional | Overrides default `admin123` |
+| `HF_TOKEN` | for pyannote speech | Not needed for Ask-only |
+| `VERBATIM_SKIP_HYBRID` | optional | `true` = BM25 only (saves RAM on small plans) |
+| `VERBATIM_CORS_ORIGINS` | optional | Comma-separated extras if the UI is on another origin |
+
+Persistent disk on `/app/.cache` (see `render.yaml`) keeps Hugging Face model downloads across restarts. Hybrid MiniLM + reranker needs roughly **2GB+ RAM** — use Render **Standard** (or set `VERBATIM_SKIP_HYBRID=true` on smaller plans).
+
+### Render Blueprint
+
+1. Push `Dockerfile`, `.dockerignore`, and `render.yaml` to GitHub (you own the commit).
+2. [Render](https://dashboard.render.com) → **New** → **Blueprint** → select `Nandinics04/Verbatim`.
+3. Fill secret env vars when prompted; deploy.
+4. Open `https://<service>.onrender.com`, sign in, confirm `/api/health` shows `llm: online` when the key is set.
+
+Or: **New → Web Service → Docker**, root directory `.`, health check `/api/health`.
+
+### Local production smoke test (no Docker)
+
+```powershell
+cd web; npm run build; cd ..
+$env:VERBATIM_WEB_DIST = (Resolve-Path web\dist).Path
+$env:VERBATIM_SKIP_HYBRID = "true"   # optional; omit for hybrid
+uv run uvicorn verbatim.api:app --host 127.0.0.1 --port 8000
+```
+
+Open http://127.0.0.1:8000 — same-origin UI + `/api/health`.
+
+### Local Docker image
+
+```powershell
+docker build -t verbatim .
+docker run --rm -p 8000:8000 `
+  -e OPENROUTER_API_KEY=$env:OPENROUTER_API_KEY `
+  -e VERBATIM_LLM_MODEL=openai/gpt-4o-mini `
+  -e VERBATIM_SKIP_HYBRID=true `
+  verbatim
+```
+
+First hybrid boot (without skip) downloads MiniLM/reranker into the cache volume and can take several minutes. If `docker build` fails with `HTTP response to HTTPS client` against `registry-1.docker.io`, fix Docker Desktop → **Docker Engine** registry mirrors / proxy (or build on Render instead).
+
 ## Layout
 
 ```text
 DESIGN.md          five-stage ask path, diagrams, worked example
+Dockerfile         multi-stage: Vite build + uv Python runtime
+render.yaml        Render Blueprint (Docker web service)
 data/scenario/     wiki, hand-written meeting, and Recording.wav
 data/ami/          AMI annotations, gitignored
 data/uploads/      PDF uploads and EnterpriseRAG cache, gitignored
 notebook/          step-by-step walkthrough
 notes/eval.md      recall, abstention, AMI, and the Redwood slice
 src/verbatim/      search package + FastAPI (graph, llm, citations, search)
-web/               React UI (Vite)
+web/               React UI (Vite); production build served from web/dist
 pyproject.toml     dependencies managed by uv
 .env               secrets, not committed
 ```

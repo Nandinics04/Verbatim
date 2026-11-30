@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
@@ -8,6 +9,7 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from verbatim.ami_loader import load_es2004a
@@ -20,6 +22,7 @@ from verbatim.auth import (
     require_permission,
     require_user,
 )
+from verbatim.corpus import project_root
 from verbatim.engine import get_engine
 from verbatim.enterprise import load_enterprise_slice
 from verbatim.speech import (
@@ -35,6 +38,34 @@ from verbatim.speech import (
 from verbatim.uploads import ingest_pdf, save_upload, uploads_dir
 
 load_dotenv()
+
+
+def _cors_origins() -> list[str]:
+    defaults = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+    ]
+    extra = os.environ.get("VERBATIM_CORS_ORIGINS", "")
+    for origin in extra.split(","):
+        origin = origin.strip()
+        if origin and origin not in defaults:
+            defaults.append(origin)
+    return defaults
+
+
+def _web_dist() -> Path | None:
+    configured = os.environ.get("VERBATIM_WEB_DIST", "").strip()
+    candidates = []
+    if configured:
+        candidates.append(Path(configured))
+    candidates.append(project_root() / "web" / "dist")
+    candidates.append(Path("/app/web/dist"))
+    for path in candidates:
+        if (path / "index.html").is_file():
+            return path
+    return None
 
 
 class AskRequest(BaseModel):
@@ -54,7 +85,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Verbatim", version="0.3.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=_cors_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -313,3 +344,35 @@ async def speech_diarize(
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     finally:
         _cleanup_temp(path)
+
+
+def _mount_spa(application: FastAPI) -> None:
+    """Serve the Vite build from the same origin as /api when web/dist exists."""
+    dist = _web_dist()
+    if dist is None:
+        return
+
+    assets = dist / "assets"
+    if assets.is_dir():
+        application.mount("/assets", StaticFiles(directory=assets), name="assets")
+
+    @application.get("/")
+    async def spa_index() -> FileResponse:
+        return FileResponse(dist / "index.html")
+
+    @application.get("/{full_path:path}")
+    async def spa_fallback(full_path: str) -> FileResponse:
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not Found")
+        root = dist.resolve()
+        candidate = (dist / full_path).resolve()
+        try:
+            candidate.relative_to(root)
+        except ValueError:
+            return FileResponse(dist / "index.html")
+        if candidate.is_file():
+            return FileResponse(candidate)
+        return FileResponse(dist / "index.html")
+
+
+_mount_spa(app)

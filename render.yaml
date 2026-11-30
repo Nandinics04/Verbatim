@@ -1,0 +1,47 @@
+# Render Blueprint — https://render.com/docs/blueprint-spec
+# After you push these files, create a Blueprint from the GitHub repo
+# (or: New → Web Service → Docker) and set the secret env vars in the dashboard.
+#
+# Memory: hybrid MiniLM + bge-reranker needs ~2GB+. Use Standard or set
+# VERBATIM_SKIP_HYBRID=true for BM25-only on smaller plans.
+
+services:
+  - type: web
+    name: verbatim
+    runtime: docker
+    plan: standard
+    region: oregon
+    healthCheckPath: /api/health
+    dockerContext: .
+    dockerfilePath: ./Dockerfile
+    disk:
+      name: verbatim-cache
+      mountPath: /app/.cache
+      sizeGB: 5
+    envVars:
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: VERBATIM_WEB_DIST
+        value: /app/web/dist
+      - key: HF_HOME
+        value: /app/.cache/huggingface
+      - key: TRANSFORMERS_CACHE
+        value: /app/.cache/huggingface
+      - key: SENTENCE_TRANSFORMERS_HOME
+        value: /app/.cache/sentence-transformers
+      # Secrets — set in Render dashboard (do not put real keys in this file)
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: VERBATIM_LLM_MODEL
+        value: openai/gpt-4o-mini
+      - key: VERBATIM_SECRET
+        generateValue: true
+      - key: VERBATIM_PASSWORD
+        sync: false
+      - key: HF_TOKEN
+        sync: false
+      # Optional: true on free/starter if the service OOMs during model load
+      - key: VERBATIM_SKIP_HYBRID
+        value: "false"
+      - key: VERBATIM_CORS_ORIGINS
+        sync: false

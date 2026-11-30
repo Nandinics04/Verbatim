@@ -48,6 +48,17 @@ class SearchEngine:
         self._rebuild(self.all_chunks)
 
     def _try_load_models(self) -> None:
+        # Set VERBATIM_SKIP_HYBRID=1 on small hosts to stay BM25-only and save RAM.
+        if str(os.environ.get("VERBATIM_SKIP_HYBRID", "")).lower() in {
+            "1",
+            "true",
+            "yes",
+        }:
+            self.embedder = None
+            self.reranker = None
+            self.hybrid_available = False
+            self._load_error = "hybrid skipped (VERBATIM_SKIP_HYBRID)"
+            return
         try:
             from langchain_huggingface import HuggingFaceEmbeddings
             from sentence_transformers import CrossEncoder
